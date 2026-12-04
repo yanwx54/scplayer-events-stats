@@ -108,3 +108,50 @@ push-server → 中文简报。**2026-09-19 起线上已由服务器自助更新
   - 原副本（yanwx）：`https://93a5c2c68d004874bfff959e25daade5.sg.agentos-app.run`
   - 本机新克隆（AAA，2026-09-19）：`https://25d6bffd32f54fa5a230c6fb6c0a7840.sg.agentos-app.run`
 - **用户长期授权**：「每次做完都同步更新线上分享链接」→ 改动 + 自检通过后**直接重新发布，不必逐次问**
+
+## 2026-12-04 数据停更两个半月的根因（已修，务必记住）
+
+现象：本地停在 9-19、线上停在 11-06，但 cron 天天跑、日志天天 `SELF_SYNC_OK`。
+两个独立 bug 叠加，都是「静默失败」：
+
+1. **官网 2026-11 改版，`html-source.mjs` 全部解析失效**（当时 `/api/*` 已 403，只剩网页兜底）
+   - `parseBoardRows`：日期从 `<a>` 内部挪到**前置兄弟节点** `<div class="__bday">2026.12.02<i>수</i></div>`，
+     行 `<a>` 的 class 变成 `__brow __bnodate`（旧正则写死 `class="...__brow"`）→ 匹配 **0 行**
+   - `parseSections`：败方（`glose`）把 `wres` 胜负徽章移到 `<a class="who">` **之前**，胜方在之后；
+     旧正则要求「`<a>` 紧跟 span 开头」→ 右侧选手全部取不到，每盘都被判「缺一方」跳过
+   - `parseGameIds`：RSC 里有一侧选手被压成引用 `"$L23"`，只取得到 p1 → match id 匹配失败
+   修法：**一律不依赖节点顺序**——按 `day=` 链接扫描并向上回看最近的 `__bday`；
+   gname 起点定位后**切片**（到下一个 gname/gvs/gtail 为止）再在块内取 id/race/name；
+   match id 用「场次序号 + 地图 + 已知一方」兜底匹配。
+   **不能用 `</span></span>` 切块**（每侧只有一层闭合），也不能只靠 class 精确匹配。
+
+2. **`deploy/self-sync.sh` 的 `git reset --hard` 把服务器自己抓的新数据冲掉**
+   `public/data/` 是**入库**的，服务器抓完只发布、不 push → 10:20 抓的新数据
+   20:20 被 `reset --hard origin/main` 覆盖回远端旧版（日志里 49xx/50xx 每天早晚来回跳）。
+   修法：reset **前**把 `public/data/` 备份到 mktemp，reset **后**再覆盖回去。
+
+3. **换图池**：2026-11-30 起启用「2026 冬季」7 张（假面舞会/黄油/飞天/金盏花/新常态/枪口焰 + 沿用击倒）。
+   `build-db.mjs` 的 `SEASONS` 按 `from`/`to` 切段，地图板块按日期区间取图池、跨季取并集。
+   - **`mapAgg` 的键必须带赛季**（`sk + '|' + map_name`）：녹아웃 两季通用，
+     只按地图名做键会被第一次遇到的赛季整锅端走（曾把 736 场全算进冬季）
+   - **`app.js` 的 `viewPlayer` 必须 `await loadIndex()`**：直接进 `#/player/xxx` 时
+     `SEASONS`/`mapCn`/`P_BY_ID` 还是空的，会退化成单赛季、地图不翻译（表现为「各赛季（）地图」）
+
+### 新增防线
+- `npm run verify:live`（`scripts/verify-live.mjs`）：发布后打线上断言（总场次/日期/两季/译名/对抗自洽）
+- `sync.mjs`：`fetchEventViaHtml` 返回 `boardRows`（赛程表解析行数）与 `newest`（官网最新赛日）；
+  **解析出 0 行 → `SYNC_FAILED_PARSER` 退出 1**，self-sync 因此不发布，不再假装成功；
+  真没新赛程时打印「已是最新（官网最新赛日 X，本地 Y）」。这是防止再次静默停更的关键。
+
+### 验收记录（2026-12-04）
+4,930 → **5,317 场 / 91 选手 / 14 图（两季合计）/ 截至 2026-12-03**，
+`VERIFY_DONE` + `RANGE_OK` + `LIVE_OK`，404→ GitHub `5a8b787`，服务器 self-sync 闭环通过。
+注意：官网 12-04 当天确实还没有新赛程（43 最新 12-03、33 最新 12-01、64 最新 11-15），
+不是抓漏；64 赛本身就很稀疏，长时间不更新属正常。
+
+### 踩坑
+- **本机截图会写不进去且不报错**：`--screenshot` 目标是旧文件时可能失败，
+  且 `shots/` 里有 9-19 的历史截图，容易误判成「线上还是旧数据」。
+  验收请优先用 `--dump-dom` 或直接 `fetch` 线上 JSON，别只看截图。
+- PowerShell 里内联 JS/引号会被解析：远程执行一律**写成 .sh 文件 scp 上去跑**，
+  不要 `ssh "... node -e \"...\""`。
