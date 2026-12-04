@@ -94,18 +94,42 @@ const decode = (s) =>
 
 /* ---------- 团队赛日列表 ---------- */
 
+/**
+ * 解析「按日」赛程表。
+ *
+ * 2026-11 之后 eloboard 改版，行结构变了（旧正则直接匹配 0 行，导致网页兜底静默失效）：
+ *   旧：<a class="...__brow" href="...&day=N"> 内含 __bdate 日期
+ *   新：<div class="...__bday">2026.12.02<i>수</i></div>   ← 日期挪到 <a> 前面的兄弟节点
+ *       <a class="...__brow ...__bnodate" href="...&day=N">
+ *         <span class="__btitle">标题</span>
+ *         <span class="__bnum">총 <!-- -->12<!-- -->경기</span>
+ *
+ * 因此这里改为：先按 day= 链接扫描，日期向上回看到最近的 __bday 兄弟节点；
+ * 找不到再退回行内的旧式 __bdate。两种结构都能解析。
+ */
 export function parseBoardRows(html) {
   const rows = [];
-  const re =
-    /<a class="events-module__dIbM2a__brow" href="\/events\/(\d+)\?tab=results&amp;day=(\d+)">([\s\S]*?)<\/a>/g;
+  const re = /<a class="[^"]*__brow[^"]*"[^>]*href="\/events\/(\d+)\?tab=results&amp;day=(\d+)"[^>]*>([\s\S]*?)<\/a>/g;
   let m;
   while ((m = re.exec(html))) {
     const inner = m[3];
-    const dateText = decode((inner.match(/__bdate">([^<]*)</) || [])[1] || '');
+
+    // 日期：优先行内（旧版），否则回看本行之前最近的一次 __bday（新版）
+    let dateText = decode((inner.match(/__bdate">([^<]*)</) || [])[1] || '');
+    if (!dateText) {
+      const before = html.slice(Math.max(0, m.index - 400), m.index);
+      const days = [...before.matchAll(/__bday">([^<]*)</g)];
+      if (days.length) dateText = decode(days[days.length - 1][1]);
+    }
     const date = dateText.slice(0, 10).replace(/\./g, '-');
+
     const title = decode((inner.match(/__btitle">([^<]*)</) || [])[1] || '');
     const teams = [...inner.matchAll(/title="([^"]*)"/g)].map((x) => decode(x[1]));
-    const games = Number((inner.match(/__bnum">(\d+)</) || [])[1] || 0);
+    // 新版是「총 <!-- -->12<!-- -->경기」，先剥注释再取数字
+    const games = Number(
+      (decode(inner).match(/__bnum">\s*(?:총\s*)?(\d+)/) || [])[1] || 0
+    );
+    if (!date) continue;
     rows.push({ day: Number(m[2]), date, title, teams, games });
   }
   return rows;
@@ -133,9 +157,27 @@ function parseRosters(html) {
 function parseSections(html) {
   const sections = [];
   const re =
-    /<section class="events-module__dIbM2a__set"><h4 class="events-module__dIbM2a__setHd">([\s\S]*?)<\/h4><ol class="events-module__dIbM2a__games">([\s\S]*?)<\/ol><\/section>/g;
-  const gameRe =
-    /<span class="events-module__dIbM2a__gname events-module__dIbM2a__(gleft|gright) events-module__dIbM2a__(gwin|glose)"><a class="events-module__dIbM2a__who" href="\/players\/(\d+)"><i class="race ([ZPT])">[ZPT]<\/i><span class="events-module__dIbM2a__nm">([^<]*)<\/span>/g;
+    /<section class="[^"]*__set"><h4 class="[^"]*__setHd">([\s\S]*?)<\/h4><ol class="[^"]*__games">([\s\S]*?)<\/ol><\/section>/g;
+
+  /**
+   * 一侧选手块。2026-11 改版后，败方（glose）把 `wres` 徽章挪到了 <a class="who"> **之前**，
+   * 胜方仍在之后 —— 旧正则写死「<a> 紧跟 span 开头」，导致右侧（glose）全部匹配失败、
+   * 每盘都因「缺一方」被跳过。
+   * 这里改为先定位 gname 的起始位置，再切到下一个 gname / gvs / gtail 为止，
+   * 然后在块内独立取 id/race/name，不依赖徽章与 <a> 的先后，也不依赖嵌套 span 的层数。
+   */
+  const sideStartRe =
+    /<span class="[^"]*__gname [^"]*__(gleft|gright) [^"]*__(gwin|glose)"[^>]*>/g;
+  const nextMarkerRe = /<span class="[^"]*__(?:gname [^"]*g(?:left|right)|gvs|gtail)"/g;
+
+  const parseSide = (sideInner) => {
+    const a = sideInner.match(/<a class="[^"]*__who" href="\/players\/(\d+)"[^>]*>([\s\S]*?)<\/a>/);
+    if (!a) return null;
+    const race = (a[2].match(/<i class="race ([ZPT])"/) || [])[1] || null;
+    const name = decode((a[2].match(/__nm">([^<]*)</) || [])[1] || '');
+    return { id: Number(a[1]), race, name };
+  };
+
   let m;
   while ((m = re.exec(html))) {
     const head = decode(m[1].replace(/<\/?span[^>]*>/g, ' '));
@@ -144,15 +186,25 @@ function parseSections(html) {
       const gno = Number((li.match(/__gno">(\d+)</) || [])[1] || 0);
       const mapName = decode((li.match(/__gmapName">([^<]*)</) || [])[1] || '');
       const mapImage = (li.match(/__gmapImg" src="https:\/\/eloboard.com\/static\/([^"]+)"/) || [])[1] || null;
-      const names = [...li.matchAll(gameRe)].map((x) => ({
-        side: x[1],
-        result: x[2],
-        id: Number(x[3]),
-        race: x[4],
-        name: decode(x[5]),
-      }));
-      const left = names.find((x) => x.side === 'gleft') || null;
-      const right = names.find((x) => x.side === 'gright') || null;
+
+      // 先记录所有 gname 起点，再两两切片
+      const starts = [];
+      let s;
+      sideStartRe.lastIndex = 0;
+      while ((s = sideStartRe.exec(li))) {
+        starts.push({ at: s.index, end: s.index + s[0].length, side: s[1], result: s[2] });
+      }
+      const sides = {};
+      for (let i = 0; i < starts.length; i++) {
+        const from = starts[i].end;
+        // 到下一个 gname 起点（或本盘末尾）为止
+        const to = i + 1 < starts.length ? starts[i + 1].at : li.length;
+        const chunk = li.slice(from, to);
+        const p = parseSide(chunk);
+        if (p) sides[starts[i].side] = { side: starts[i].side, result: starts[i].result, ...p };
+      }
+      const left = sides.gleft || null;
+      const right = sides.gright || null;
       return { gno, mapName, mapImage, left, right };
     });
     sections.push({ label: head, games });
@@ -207,6 +259,21 @@ function buildDayRecords(html, ctx) {
             x.map === g.mapName &&
             ((x.p1 === pair[0] && x.p2 === pair[1]) || (x.p1 === pair[1] && x.p2 === pair[0]))
         );
+      }
+      // 兜底：RSC 里有一侧选手会被压缩成引用（如 `"$L23"`），parseGameIds 只能取到 p1。
+      // 此时用「场次序号 + 地图 + 已知的一方」定位 —— 同一赛日同图同选手不会重复，足够唯一。
+      if (!hit) {
+        const known = pair.filter((x) => x);
+        hit = ids.find(
+          (x) =>
+            !usedIds.has(x.id) &&
+            x.label === g.gno &&
+            x.map === g.mapName &&
+            known.some((p) => p === x.p1 || p === x.p2)
+        );
+      }
+      if (!hit) {
+        hit = ids.find((x) => !usedIds.has(x.id) && x.label === g.gno && x.map === g.mapName);
       }
       if (!hit || !g.left || !g.right) {
         console.warn(

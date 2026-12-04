@@ -33,7 +33,9 @@ const state = {
 };
 
 let P_BY_ID = new Map();      // id → 选手索引项（含 cn / idEn）
-let SEASON_MAPS = new Set();  // 本赛季地图的全部韩文别名（地图板块只展示这些）
+let SEASON_MAPS = new Set();  // 当前赛季地图的韩文别名（地图板块的兜底范围）
+let SEASONS = [];             // 全部赛季（按 from/to 切分），见 seasonAliasesIn()
+const SEASON_LABEL_FALLBACK = '本赛季';
 
 /* ---------- 工具 ---------- */
 const $ = (s, r = document) => r.querySelector(s);
@@ -128,7 +130,52 @@ async function loadIndex() {
   state.maps = maps;
   P_BY_ID = new Map(idx.players.map((p) => [p.id, p]));
   SEASON_MAPS = new Set(idx.meta.season?.aliases || []);
+  // 全部赛季（2026-11-30 换图池后有两段）。缺该字段时退化成单赛季，行为与旧版一致。
+  SEASONS = (idx.meta.seasons && idx.meta.seasons.length)
+    ? idx.meta.seasons.map((s) => ({ ...s, aliasSet: new Set(s.aliases || []) }))
+    : [{ key: 'all', label: idx.meta.season?.label || '', from: null, to: null,
+         aliases: idx.meta.season?.aliases || [], aliasSet: SEASON_MAPS,
+         maps: idx.meta.season?.maps || [] }];
   return idx;
+}
+
+/**
+ * 取某个日期区间内应展示的地图别名集合。
+ * 区间跨两个赛季时取并集 —— 这样「全部」区间能看到所有图，
+ * 只选到某一段时只看到那一段的图（换图池后旧图不再混进来）。
+ */
+function seasonAliasesIn(from, to) {
+  const out = new Set();
+  for (const s of SEASONS) {
+    const sFrom = s.from || '0000-00-00';
+    const sTo = s.to || '9999-99-99';
+    if (sTo < from || sFrom > to) continue;   // 与区间无交集
+    for (const a of s.aliases || []) out.add(a);
+  }
+  if (!out.size) for (const a of SEASON_MAPS) out.add(a);
+  return out;
+}
+
+/** 某场比赛的地图是否属于「该场比赛日期所属赛季」的图池 */
+function isSeasonMapAt(mapKr, date) {
+  if (!mapKr) return true;
+  for (const s of SEASONS) {
+    const sFrom = s.from || '0000-00-00';
+    const sTo = s.to || '9999-99-99';
+    if (date && date >= sFrom && date <= sTo) return s.aliasSet.has(mapKr);
+  }
+  return SEASON_MAPS.has(mapKr);
+}
+
+function seasonLabelIn(from, to) {
+  const hit = SEASONS.filter((s) => {
+    const sFrom = s.from || '0000-00-00';
+    const sTo = s.to || '9999-99-99';
+    return !(sTo < from || sFrom > to);
+  });
+  if (hit.length === 0) return SEASON_LABEL_FALLBACK;
+  if (hit.length === 1) return hit[0].label;
+  return hit.map((s) => s.label).join(' / ');
 }
 async function loadPlayer(id) {
   id = Number(id);
@@ -565,6 +612,9 @@ async function viewPlayers(app, params) {
    ============================================================ */
 async function viewPlayer(app, id, params) {
   if (!id) { location.hash = '#/players'; return; }
+  // 必须先把 index 加载起来：详情页要用 SEASONS / mapCn / P_BY_ID 等全局元信息，
+  // 直接进 #/player/xxx 时若没走首页/排行页，这些还是空的（会退化成单赛季、地图名不翻译）。
+  await loadIndex();
   const p = await loadPlayer(id);
   // 以 URL 为唯一事实来源：无 tab 参数一律回到「总览」，
   // 否则访问过 ?tab=maps 之后再点进别的选手会停留在上一个选手的 tab
@@ -791,19 +841,23 @@ function drawTrend(p) {
 }
 
 function tabMaps(p) {
-  const label = state.index?.meta?.season?.label || '';
+  const multi = SEASONS.length > 1;
+  const seasonName = (k) => (SEASONS.find((s) => s.key === k) || {}).label || '';
+  const label = multi
+    ? SEASONS.map((s) => s.label).join(' / ')
+    : (state.index?.meta?.season?.label || '');
   return `<div class="table-wrap"><table>
     <thead><tr><th>#</th><th>地图</th><th class="num">场次</th><th class="num">胜</th><th class="num">负</th><th class="num">胜率</th></tr></thead>
     <tbody>${p.maps.map((m, i) => `
       <tr><td><span class="rank">${i + 1}</span></td>
-      <td>${mapHTML(m.cn, m.kr)}</td>
+      <td>${mapHTML(m.cn, m.kr)}${multi && m.season ? `<span class="muted" style="font-size:11px;margin-left:5px">${esc(seasonName(m.season))}</span>` : ''}</td>
       <td class="num">${nf(m.games)}</td>
       <td class="num" style="color:var(--win)">${nf(m.wins)}</td>
       <td class="num" style="color:var(--loss)">${nf(m.losses)}</td>
       <td class="num">${wrCell(m.wr)}</td></tr>`).join('')
     || '<tr><td colspan="6" class="empty">该选手在本赛季地图上暂无记录</td></tr>'}
     </tbody></table></div>
-    <div class="hint" style="padding:10px">共 ${p.maps.length} 张地图 · 仅展示本赛季（${esc(label)}）地图</div>`;
+    <div class="hint" style="padding:10px">共 ${p.maps.length} 张地图 · 各赛季（${esc(label)}）地图</div>`;
 }
 
 function tabMatchup(p) {
@@ -913,7 +967,7 @@ function initMatches(p) {
     $('#mCount').textContent = `共 ${nf(list.length)} 场`;
     // 与「双方对战 · 交手记录」同一套排版：单行 4 列 + 两栏列优先
     $('#mList').innerHTML = recColsHTML(sl, REC_COLS, (m) => {
-      const season = !m.map || SEASON_MAPS.has(m.map);
+      const season = !m.map || isSeasonMapAt(m.map, m.d);
       const opp = oppPlayer(m.o);
       return `<tr>
         <td><span class="res ${m.w ? 'w' : 'l'}">${m.w ? '胜' : '负'}</span></td>
@@ -1034,9 +1088,10 @@ async function renderH2H(aId, bId) {
       (byEvent[ek] || (byEvent[ek] = { games: 0, a: 0, b: 0 })).games++;
       byEvent[ek][g.w ? 'a' : 'b']++;
     }
-    // 分地图交手只统计本赛季地图
+    // 分地图交手只统计「所选日期区间对应的赛季」地图
+    const seasonSet = seasonAliasesIn(from, to);
     const mapRows = Object.entries(byMap)
-      .filter(([k]) => SEASON_MAPS.has(k))
+      .filter(([k]) => seasonSet.has(k))
       .map(([k, v]) => ({ kr: k, cn: mapCn(k), ...v }))
       .sort((x, y) => y.games - x.games);
     const offSeason = Object.keys(byMap).length - mapRows.length;
@@ -1094,7 +1149,7 @@ async function renderH2H(aId, bId) {
         <div class="h2h-cols" id="h2hList">
           ${recColsHTML(games.slice(0, H2H_MAX), REC_COLS, (m) => {
         const win = m.w ? A : B, lose = m.w ? B : A;
-        const season = !m.map || SEASON_MAPS.has(m.map);
+        const season = !m.map || isSeasonMapAt(m.map, m.d);
         return `<tr>
               <td><span class="res ${m.w ? 'w' : 'l'}">${m.w ? '胜' : '负'}</span></td>
               <td class="dt">${esc(fmtDate(m.d))}</td>
@@ -1130,7 +1185,7 @@ async function viewMaps(app) {
   }
   app.innerHTML = `
     <div class="section-head"><h2>地图情报</h2>
-      <span class="sub">仅本赛季（${esc(idx.meta.season?.label || '')}）地图 · 共 ${maps.length} 张</span></div>
+      <span class="sub">各赛季地图 · 共 ${maps.length} 张（含 ${esc((idx.meta.seasons || []).map((s) => s.label).join(' / ') || idx.meta.season?.label || '')}）</span></div>
     <div class="filters">
       <input type="search" id="mapQ" placeholder="搜索地图（中文 / 韩文）…" style="min-width:200px">
       <span class="count" id="mapCount"></span>
@@ -1163,10 +1218,11 @@ async function viewMaps(app) {
   const draw = (q) => {
     const list = maps.filter((m) => !q || m.cn.includes(q) || m.kr.includes(q));
     $('#mapCount').textContent = `${list.length} 张地图`;
+    const seasonName = (k) => (SEASONS.find((s) => s.key === k) || {}).label || '';
     $('#mapTable tbody').innerHTML = list.map((m, i) => `
       <tr>
         <td><span class="rank">${i + 1}</span></td>
-        <td>${mapHTML(m.cn, m.kr)}</td>
+        <td>${mapHTML(m.cn, m.kr)}${m.season && SEASONS.length > 1 ? `<span class="muted" style="font-size:11px;margin-left:5px">${esc(seasonName(m.season))}</span>` : ''}</td>
         <td class="num">${nf(m.games)}</td>
         ${MU.map((k) => `<td class="num">${muCell(k, m.matchups?.[k])}</td>`).join('')}
         <td class="num">${m.mirror ? `<span class="muted">${m.mirror}</span>` : '<span class="mu-na">—</span>'}</td>

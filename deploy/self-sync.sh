@@ -50,12 +50,27 @@ echo "=========================================="
 
 # ---- 1. 代码 ----
 echo "[1/4] 同步代码 ..."
+# 注意：public/data/ 与 public/avatars/ 是**入库**的（README「版本控制约定」），
+# git reset --hard 会把它们覆盖成远端版本。若远端落后于本站已抓到的数据，
+# 就会「早上抓的新数据，晚上被 reset 冲回旧版本」——2026-11-14~11-17 每天早晚
+# 在 49xx / 50xx 之间来回跳，正是这个原因。所以先备份，reset 后再覆盖回去。
+_BACKUP="$(mktemp -d)"
+if [ -d "$APP_DIR/public/data" ]; then
+  cp -a "$APP_DIR/public/data/." "$_BACKUP/" 2>/dev/null || true
+fi
 if git fetch origin main -q 2>/dev/null; then
   git reset --hard origin/main -q
   echo "  ✓ 已对齐 origin/main → $(git rev-parse --short HEAD)"
 else
   echo "  ⚠ git fetch 失败，沿用当前代码继续（数据仍会更新）"
 fi
+# 用备份覆盖回 reset 之前的数据（让 sync 在最新数据上做增量，而不是从旧数据重来）
+if [ -n "$(ls -A "$_BACKUP" 2>/dev/null)" ]; then
+  mkdir -p "$APP_DIR/public/data"
+  cp -a "$_BACKUP/." "$APP_DIR/public/data/"
+  echo "  ✓ 已保留 reset 前的最新数据（避免被远端的旧数据覆盖）"
+fi
+rm -rf "$_BACKUP"
 
 # ---- 2. 抓取 + 重建 ----
 echo "[2/4] 抓取并重建数据 ..."

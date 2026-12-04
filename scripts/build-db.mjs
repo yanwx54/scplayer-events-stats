@@ -55,13 +55,46 @@ const MAP_ROWS = [
   { kr: ['컬러리스 페이트', '컬러'], cn: '无色命运', en: 'Colorless Fate' },
   { kr: ['아이올로스', '아이'], cn: '艾洛斯', en: 'Aiolos' },
   { kr: ['백 룸', '백룸'], cn: '后室', en: 'Backrooms' },
+  // 2026-11-30 起新赛季图池（用户指定译名）
+  { kr: ['마스커레이드'], cn: '假面舞会', en: 'Masquerade' },
+  { kr: ['버터', '버터 2'], cn: '黄油', en: 'Butter' },
+  { kr: ['어센션'], cn: '飞天', en: 'Ascension' },
+  { kr: ['마리골드'], cn: '金盏花', en: 'Marigold' },
+  { kr: ['뉴 노멀'], cn: '新常态', en: 'New Normal' },
+  { kr: ['머즐 플래시'], cn: '枪口焰', en: 'Muzzle Flash' },
 ];
 
-/** 本赛季地图（docs/地图翻译规则.md「本赛季地图 · 2026年下半年」）。
- *  所有地图板块只展示这些地图。 */
-const SEASON_LABEL = '2026 下半年';
-const SEASON_ROW_IDX = [1, 2, 5, 7, 8, 9, 10];   // 指向 MAP_ROWS 下标
-const SEASON_MAP_ROWS = SEASON_ROW_IDX.map((i) => MAP_ROWS[i]);
+/** 本赛季地图（docs/地图翻译规则.md「本赛季地图」）。
+ *
+ *  2026-11-30 起赛事换图池：此前 7 张、此后 7 张（녹아웃 两张都保留）。
+ *  地图板块因此**按日期解析赛季**，不再写死一份清单：
+ *    - `SEASONS` 每项带 `from`/`to`（含两端），`from: null` 表示「该区间之前」
+ *    - `seasonOf(date)` 给出某一天所属赛季，前端区间筛选后按区间起止取并集
+ *  历史行为保持：`SEASON_MAP_ROWS` 仍指向「当前赛季」（最后一段），
+ *  没有日期信息的老数据按当前赛季处理。
+ */
+const SEASONS = [
+  {
+    key: '2026h2a',
+    label: '2026 下半年',
+    from: null,
+    to: '2026-11-29',
+    rowIdx: [1, 2, 5, 7, 8, 9, 10], // 态度 八角笼 击倒 奥德赛 无色命运 艾洛斯 后室
+  },
+  {
+    key: '2026h2b',
+    label: '2026 冬季',
+    from: '2026-11-30',
+    to: null,
+    // 假面舞会 黄油 飞天 金盏花 新常态 枪口焰 + 沿用的 击倒
+    rowIdx: [5, 11, 12, 13, 14, 15, 16],
+  },
+].map((s) => ({ ...s, rows: s.rowIdx.map((i) => MAP_ROWS[i]) }));
+
+/** 当前赛季（最后一段）——沿用旧的导出语义 */
+const CURRENT_SEASON = SEASONS[SEASONS.length - 1];
+const SEASON_LABEL = CURRENT_SEASON.label;
+const SEASON_MAP_ROWS = CURRENT_SEASON.rows;
 
 /** 韩文（含别名） → 中文 */
 const MAP_CN = {};
@@ -70,9 +103,28 @@ for (const r of MAP_ROWS) for (const k of r.kr) MAP_CN[k] = r.cn;
 /** 数据中实际出现的写法 → 该地图的规范中文名；未覆盖则为 undefined（前端回落韩文） */
 const mapCnOf = (kr) => (kr ? MAP_CN[kr] : undefined);
 
-/** 本赛季地图的全部韩文别名（用于过滤） */
-const SEASON_MAP_ALIASES = new Set(SEASON_MAP_ROWS.flatMap((r) => r.kr));
-const isSeasonMap = (kr) => !!kr && SEASON_MAP_ALIASES.has(kr);
+/** 某个赛季的全部韩文别名 */
+const aliasesOf = (season) => new Set(season.rows.flatMap((r) => r.kr));
+
+/** 每一段的别名集合，供日期区间查询 */
+const SEASON_BY_KEY = new Map(SEASONS.map((s) => [s.key, { ...s, aliases: aliasesOf(s) }]));
+
+/** 判断某个日期属于哪个赛季（含两端；无日期返回当前赛季） */
+function seasonOf(date) {
+  if (!date) return SEASON_BY_KEY.get(CURRENT_SEASON.key);
+  for (const s of SEASONS) {
+    const afterFrom = s.from === null || date >= s.from;
+    const beforeTo = s.to === null || date <= s.to;
+    if (afterFrom && beforeTo) return SEASON_BY_KEY.get(s.key);
+  }
+  return SEASON_BY_KEY.get(CURRENT_SEASON.key);
+}
+
+/** 某一天的地图是否属于其所属赛季 */
+const isSeasonMap = (kr, date) => (kr ? seasonOf(date).aliases.has(kr) : false);
+
+/** 当前赛季地图的全部韩文别名（兼容旧调用） */
+const SEASON_MAP_ALIASES = SEASON_BY_KEY.get(CURRENT_SEASON.key).aliases;
 
 /* ============================================================
    选手中文名 / 英文 ID（依据 docs/韩国选手名字.md）
@@ -159,7 +211,7 @@ for (const [id, raw] of Object.entries(players)) {
     lastPlayed: raw.last_played_on || null,
     // 本统计口径（三赛事）
     games: 0, wins: 0, losses: 0,
-    byEvent: {}, byMap: {}, vsRace: {}, vsOpp: {}, byDay: {},
+    byEvent: {}, byMap: {}, byMapSeason: {}, vsRace: {}, vsOpp: {}, byDay: {},
     firstDate: null, lastDate: null,
     eloNet: 0, eloGames: 0,
     monthly: {},
@@ -172,7 +224,7 @@ for (const m of matches) for (const p of m.participants) {
     P.set(p.player_id, {
       id: p.player_id, name: p.name, ...nameOf(p.name), race: p.race, elo: null, avatar: null, college: null, soop: null,
       careerWins: null, careerLosses: null, lastPlayed: null,
-      games: 0, wins: 0, losses: 0, byEvent: {}, byMap: {}, vsRace: {}, vsOpp: {}, byDay: {},
+      games: 0, wins: 0, losses: 0, byEvent: {}, byMap: {}, byMapSeason: {}, vsRace: {}, vsOpp: {}, byDay: {},
       firstDate: null, lastDate: null, eloNet: 0, eloGames: 0, monthly: {}, matches: [],
     });
   }
@@ -185,16 +237,21 @@ const bump = (obj, key, isWin) => {
 };
 
 /* ---------- 逐场累计 ---------- */
-/** 地图维度（只统计本赛季地图）：总场次 + 分种族对抗胜负 */
+/** 地图维度（只统计各日期所属赛季的地图）：总场次 + 分种族对抗胜负 */
 const mapAgg = {};
 for (const m of matches) {
   const [a, b] = m.participants;
   const date = m.played_on || null;
   const month = date ? date.slice(0, 7) : null;
 
-  if (isSeasonMap(m.map_name)) {
-    const g = mapAgg[m.map_name] || (mapAgg[m.map_name] = {
+  if (isSeasonMap(m.map_name, date)) {
+    // 键要带上赛季：녹아웃 这类「两季通用」的图，必须在两个赛季各算一份，
+    // 否则会被第一次遇到的赛季整锅端走（曾把 736 场全算进冬季）。
+    const sk = seasonOf(date).key;
+    const aggKey = sk + '|' + m.map_name;
+    const g = mapAgg[aggKey] || (mapAgg[aggKey] = {
       kr: m.map_name, cn: mapCnOf(m.map_name) || m.map_name,
+      season: sk,
       games: 0, mirror: 0, unknownRace: 0, m2: {},
     });
     g.games++;
@@ -220,7 +277,15 @@ for (const m of matches) {
     const isWin = me.result === 'win';
     pl.games++; isWin ? pl.wins++ : pl.losses++;
     bump(pl.byEvent, m.event_id, isWin);
-    if (m.map_name) bump(pl.byMap, m.map_name, isWin);
+    if (m.map_name) {
+      bump(pl.byMap, m.map_name, isWin);
+      // 同一张图可能横跨两个赛季（如 녹아웃），按赛季再记一份，供地图板块按日期取用
+      if (date) {
+        const sk = seasonOf(date).key;
+        (pl.byMapSeason[sk] || (pl.byMapSeason[sk] = {}));
+        bump(pl.byMapSeason[sk], m.map_name, isWin);
+      }
+    }
     if (opp.race) bump(pl.vsRace, opp.race, isWin);
     bump(pl.vsOpp, opp.player_id, isWin);
     if (date) {
@@ -278,12 +343,19 @@ for (const pl of P.values()) {
   if (pl.games === 0) continue;
   pl.matches.sort((x, y) => (y.d || '').localeCompare(x.d || '') || y.id - x.id);
 
-  // 地图板块只保留本赛季地图（非本赛季地图不进 mapList，故前端所有地图区块自动收敛）
-  const mapList = Object.entries(pl.byMap)
-    .filter(([kr]) => isSeasonMap(kr))
-    .map(([kr, v]) => ({
-      kr, cn: mapCnOf(kr) || kr, ...v, wr: wr(v.wins, v.games),
-    })).sort((a, b) => b.games - a.games);
+  // 地图板块只保留各赛季地图（非赛季地图不进 mapList，故前端所有地图区块自动收敛）。
+  // 一名选手的地图数据按赛季拆开：2026-11-30 换图后，旧赛季的图不再算进新赛季。
+  const mapList = [];
+  for (const s of SEASONS) {
+    const bucket = pl.byMapSeason[s.key] || {};
+    for (const [kr, v] of Object.entries(bucket)) {
+      if (!s.rows.some((r) => r.kr.includes(kr))) continue;
+      mapList.push({
+        kr, cn: mapCnOf(kr) || kr, season: s.key, ...v, wr: wr(v.wins, v.games),
+      });
+    }
+  }
+  mapList.sort((a, b) => b.games - a.games);
 
   const raceList = Object.entries(pl.vsRace).map(([r, v]) => ({
     race: r, ...v, wr: wr(v.wins, v.games),
@@ -382,7 +454,7 @@ const maps = Object.values(mapAgg).map((g) => {
       ? { g: mm.g, w: mm.w, wr: wr(mm.w, mm.g) }
       : { g: 0, w: 0, wr: null };
   }
-  return { kr: g.kr, cn: g.cn, games: g.games, mirror: g.mirror, unknownRace: g.unknownRace, matchups };
+  return { kr: g.kr, cn: g.cn, season: g.season || CURRENT_SEASON.key, games: g.games, mirror: g.mirror, unknownRace: g.unknownRace, matchups };
 }).sort((a, b) => b.games - a.games);
 
 // 自检 1：异族场次按两个方向各计一次，故「6 个方向场次之和 ÷ 2 + 同族 + 未标注种族」应等于总场次
@@ -428,12 +500,21 @@ const index_out = {
     cutoff: CUTOFF,
     source: 'https://eloboard.com',
     scope: `仅统计 메이저 프로리그(43) / K리그(33) / 준메이저 프로리그(64) 三个赛事、且不早于 ${CUTOFF} 的比赛`,
-    // 地图板块的展示范围（本赛季地图）
+    // 地图板块的展示范围（当前赛季地图）
     season: {
       label: SEASON_LABEL,
       aliases: [...SEASON_MAP_ALIASES],
       maps: SEASON_MAP_ROWS.map((r) => ({ kr: r.kr[0], cn: r.cn, en: r.en })),
     },
+    // 全部赛季（按 from/to 切分）。前端按所选日期区间取并集，地图板块自动跟着换图池。
+    seasons: SEASONS.map((s) => ({
+      key: s.key,
+      label: s.label,
+      from: s.from,
+      to: s.to,
+      aliases: [...s.rows.flatMap((r) => r.kr)],
+      maps: s.rows.map((r) => ({ kr: r.kr[0], cn: r.cn, en: r.en })),
+    })),
     // 地图情报的种族对抗列（前者视角胜率）
     matchups: MATCHUPS,
   },
