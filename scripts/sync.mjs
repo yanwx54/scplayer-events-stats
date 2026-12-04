@@ -123,7 +123,7 @@ async function syncEventHtml(eventId) {
   const raceById = new Map();
   for (const p of Object.values(players)) if (p.main_race) raceById.set(Number(p.id), p.main_race);
 
-  const { matches: fresh, fetched } = await fetchEventViaHtml(eventId, { lastDate, raceById });
+  const { matches: fresh, fetched, boardRows, newest } = await fetchEventViaHtml(eventId, { lastDate, raceById });
 
   const map = new Map();
   for (const m of existing) map.set(m.id, m);
@@ -152,6 +152,9 @@ async function syncEventHtml(eventId) {
     officialTotal: 0,
     pages: fetched,
     mode: 'html',
+    lastDate,
+    boardRows,
+    newest,
   };
 }
 
@@ -301,6 +304,7 @@ async function main() {
   console.log(`[${new Date().toISOString()}] 开始同步（模式：${FULL ? '全量' : '增量'}）`);
 
   const results = [];
+  const parserBroken = [];   // 赛程表解析出 0 行的赛事（页面结构疑似又变了）
   for (const e of EVENTS) {
     let r;
     try {
@@ -315,6 +319,18 @@ async function main() {
       ? `网页兜底 · 抓取 ${r.pages} 天`
       : `官方总数 ${r.officialTotal} · ${r.pages} 页`;
     console.log(`  赛事 ${e}: ${r.before} → ${r.after}（${tag}，纠正/移除 ${r.removed}）· ${tail}`);
+    // 网页兜底「抓到 0 天」有两种可能，必须区分开：
+    //   a) 官网确实还没新赛程 → 正常，只是没东西可抓
+    //   b) 页面结构又变了 → 解析出 0 行，会静默停更（2026-11 就这么停了两个半月）
+    // 判据：赛程表是否解析出任何行。解析出 0 行 = 解析失效，要让整轮同步失败而不是假装成功。
+    if (r.mode === 'html' && r.pages === 0) {
+      if (!r.boardRows) {
+        parserBroken.push(e);
+        console.error(`    ✗ 赛事 ${e} 赛程表解析出 0 行 —— 页面结构可能又变了（网页兜底已失效）`);
+      } else {
+        console.log(`    ℹ 赛事 ${e} 已是最新（官网最新赛日 ${r.newest || '?'}，本地 ${r.lastDate || '?'}）`);
+      }
+    }
   }
 
   const allMatches = [];
@@ -352,6 +368,14 @@ async function main() {
   for (const r of results) {
     const diff = r.officialTotal - r.after;
     if (diff > 0) console.log(`  ⚠ 赛事 ${r.eventId}：本地 ${r.after} 少于官方 ${r.officialTotal}（差 ${diff}），可能需要 --full`);
+  }
+  // 解析失效要判失败：否则 self-sync 会一路绿灯把旧数据当成功发布出去，
+  // 2026-11 的停更就是这样被藏住的。
+  if (parserBroken.length) {
+    console.error(`✗ 赛事 ${parserBroken.join('/')} 网页解析失效（赛程表 0 行），本次数据未更新`);
+    console.error('  请检查 scripts/html-source.mjs 的 parseBoardRows / parseSections 是否适配了新页面结构');
+    console.log('SYNC_FAILED_PARSER');
+    process.exit(1);
   }
   console.log('SYNC_OK');
 }

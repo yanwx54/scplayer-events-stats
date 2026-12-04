@@ -410,7 +410,9 @@ function soloRecords(html, ctx, raceById) {
  * @param {number} eventId 43 / 33 / 64
  * @param {{ lastDate?: string, raceById?: Map<number,string> }} opts
  *        lastDate：本地已有的最新日期（只抓它之后的比赛）
- * @returns {Promise<{matches: object[], fetched: number}>}
+ * @returns {Promise<{matches: object[], fetched: number, boardRows: number, newest: string}>}
+ *        fetched：实际抓取的赛日数；boardRows：赛程表解析出的总行数（0 说明解析失效）；
+ *        newest：官网上该赛事最新的赛日日期
  */
 export async function fetchEventViaHtml(eventId, opts = {}) {
   const lastDate = opts.lastDate || '';
@@ -420,7 +422,9 @@ export async function fetchEventViaHtml(eventId, opts = {}) {
 
   // 1) 团队赛：按「日」拉取详情
   const boardHtml = await fetchText(`${BASE}/events/${eventId}?tab=results&rk=team`);
-  const rows = parseBoardRows(boardHtml).filter((r) => r.date && r.date > lastDate);
+  const allRows = parseBoardRows(boardHtml);
+  const newest = allRows.reduce((a, r) => (r.date > a ? r.date : a), '');
+  const rows = allRows.filter((r) => r.date && r.date > lastDate);
   for (const row of rows) {
     const dayHtml = await fetchText(`${BASE}/events/${eventId}?tab=results&rk=team&day=${row.day}`);
     const recs = buildDayRecords(dayHtml, {
@@ -445,5 +449,5 @@ export async function fetchEventViaHtml(eventId, opts = {}) {
     console.warn(`    ⚠ 个人赛页面解析失败（${e.message}）`);
   }
 
-  return { matches: [...matches.values()], fetched: rows.length };
+  return { matches: [...matches.values()], fetched: rows.length, boardRows: allRows.length, newest };
 }
