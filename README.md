@@ -264,6 +264,23 @@ bash deploy/install-cron.sh --remove        # 卸载
 表现是「网页兜底 · 抓取 0 天」而日志仍报 `SYNC_OK`。现在解析器不依赖这些顺序，
 并有 `npm run verify:live` 在发布后校验真实数据是否落地。
 
+### ⚠ 2026-12-22 起官网加了 Turnstile 访问验证（已接浏览器通道）
+
+2026-12-22 20:20 起，eloboard.com 的 `/api/*` 和 `/events/*` 都返回 **403 + Cloudflare Turnstile 验证页**，
+纯 HTTP 抓取（`sync.mjs` 的 Node fetch）与网页兜底全部失效；服务器 IP 还会被 Turnstile 判为机房 IP，
+即使浏览器也过不了验证。
+
+现在的 `scripts/sync.mjs` 会先探测 `/api` 直连：
+- 直连可用 → 保持原逻辑；不可用 → 启动 `scripts/browser-session.mjs`（零依赖 Chrome DevTools Protocol）：
+  在 Xvfb 里开有头 Chrome，先打开赛事页让 Turnstile 自动通过，再在页面上下文 `fetch` 官方 JSON API；
+- 浏览器必须走**非机房 IP**：服务器通过本机 Clash 的反向隧道出去
+  （服务器 `127.0.0.1:17890` ← `ssh -R 127.0.0.1:17890:127.0.0.1:7890` → 本机 Clash）。
+  本机脚本：`scripts/local-tunnel.ps1`（开机自启项 `scplayer-events-tunnel.vbs`，断线自动重连）。
+- **本机需在线且 Clash 在运行**；本机离线时同步会失败并保持线上数据不变（`self-sync.sh` 会给出提示）。
+- 服务器需有 `xvfb-run` 与 `/usr/bin/google-chrome`（或通过 `ELOBOARD_CHROME` 指定）；
+  `deploy/self-sync.sh` 已默认 `ELOBOARD_PROXY=http://127.0.0.1:17890`。
+- 官方 API 恢复可用后，其余字段（含 `elo_delta`）与以前一致；网页兜底 `html-source.mjs` 仍保留作为旧路径。
+
 ### ⚠ 服务器 self-sync 的 `git reset --hard` 会冲掉新数据
 
 `public/data/` 是**入库**的，而服务器自己抓的新数据不会 push 上去。

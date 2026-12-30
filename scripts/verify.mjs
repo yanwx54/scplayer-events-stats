@@ -84,18 +84,30 @@ for (const { me } of rawTop) { g++; if (me.result === 'win') w++; }
 console.log(`  原始数据独立复算 ${g} 场 ${w} 胜 →`, g === p.games && w === p.wins ? '✓ 一致' : '✗ 不一致');
 
 console.log('\n=== 地图口径 ===');
-const seasonAliases = new Set(idx.meta.season?.aliases || []);
+// 地图口径按日期所属赛季判断（2026-12-04 起支持两段赛季：下半年 / 冬季）
+const SEASONS = idx.meta.seasons?.length
+  ? idx.meta.seasons
+  : [{ key: 'current', from: null, to: null, aliases: idx.meta.season?.aliases || [], maps: idx.meta.season?.maps || [] }];
+const seasonOf = (date) => {
+  for (const s of SEASONS) {
+    if ((!s.from || date >= s.from) && (!s.to || date <= s.to)) return s;
+  }
+  return SEASONS[SEASONS.length - 1];
+};
+const seasonAliasesOf = (date) => new Set(seasonOf(date).aliases || []);
 let offSeason = 0, onSeason = 0;
 for (const e of [43, 33, 64]) {
   const arr = JSON.parse(await readFile(`data/raw/event-${e}.json`, 'utf8'));
   for (const m of arr) {
     if (!inScope(m) || !m.map_name) continue;
-    if (seasonAliases.has(m.map_name)) onSeason++; else offSeason++;
+    if (seasonAliasesOf(m.played_on).has(m.map_name)) onSeason++; else offSeason++;
   }
 }
 console.log(`  本赛季地图对局 ${onSeason} 场 | 非本赛季地图对局 ${offSeason} 场（按需求不计入地图板块）`);
 const maps = JSON.parse(await readFile('public/data/maps.json', 'utf8'));
-console.log('  maps.json 条数', maps.length, maps.length === idx.meta.season?.maps?.length ? '✓ 仅本赛季' : '✗');
+const wantMapRows = SEASONS.reduce((n, s) => n + (s.maps?.length || 0), 0);
+console.log('  maps.json 条数', maps.length, '=', `赛季图池 ${SEASONS.map((s) => s.label + ' ' + (s.maps?.length || 0)).join(' + ')}`,
+  maps.length === wantMapRows ? '✓' : '✗');
 const mapGames = maps.reduce((a, m) => a + m.games, 0);
 console.log('  maps.json 总场次', mapGames, '= 本赛季对局', onSeason, mapGames === onSeason ? '✓' : '✗');
 
@@ -107,10 +119,12 @@ const rc = {};
 for (const e of [43, 33, 64]) {
   const arr = JSON.parse(await readFile(`data/raw/event-${e}.json`, 'utf8'));
   for (const m of arr) {
-    if (!inScope(m) || !m.map_name || !seasonAliases.has(m.map_name)) continue;
+    if (!inScope(m) || !m.map_name || !seasonAliasesOf(m.played_on).has(m.map_name)) continue;
     const [a, b] = m.participants || [];
     if (!a || !b) continue;
-    const g = rc[m.map_name] || (rc[m.map_name] = { games: 0, mirror: 0, m2: {} });
+    // 与 build-db 一致：跨季沿用的地图（녹아웃）按 赛季|地图 分桶
+    const rk = `${seasonOf(m.played_on).key}|${m.map_name}`;
+    const g = rc[rk] || (rc[rk] = { games: 0, mirror: 0, m2: {} });
     g.games++;
     if (a.race === b.race) { g.mirror++; continue; }
     if (!(a.race in ORD) || !(b.race in ORD)) continue;
@@ -125,7 +139,7 @@ for (const e of [43, 33, 64]) {
 }
 let muBad = 0, muMirror = 0;
 for (const mp of maps) {
-  const r = rc[mp.kr];
+  const r = rc[`${mp.season || SEASONS[SEASONS.length - 1].key}|${mp.kr}`];
   const sumG = MU.reduce((a, k) => a + (mp.matchups[k]?.g || 0), 0) / 2;
   const okStruct = sumG + mp.mirror + mp.unknownRace === mp.games;
   const okMirror = !!r && r.mirror === mp.mirror;

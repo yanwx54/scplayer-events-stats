@@ -155,3 +155,22 @@ push-server → 中文简报。**2026-09-19 起线上已由服务器自助更新
   验收请优先用 `--dump-dom` 或直接 `fetch` 线上 JSON，别只看截图。
 - PowerShell 里内联 JS/引号会被解析：远程执行一律**写成 .sh 文件 scp 上去跑**，
   不要 `ssh "... node -e \"...\""`。
+
+## 2026-12-22 起官网加 Turnstile 访问验证（2026-12-30 修复）
+
+- 2026-12-22 20:20 CST 起 eloboard.com 给 `/api/*` 与 `/events/*` 加了 Cloudflare Turnstile（自定义 403 验证页，
+  `GET /api` 和网页都 403）。纯 HTTP 抓取全部失效；服务器日志天天 `SYNC_FAILED: HTTP 403`，线上数据停在 12-20。
+- 服务器 IP（199.180.116.188）被 Turnstile 判为机房 IP：Chrome 即使有头 + Xvfb 也过不了（显示复选框，点了报
+  「확인하지 못했습니다」）；本机 Chrome 经 Clash 出口（HK 节点 154.92.130.94）**自动通过**。
+  本机测试时注意：Chrome 走系统代理 127.0.0.1:7890；curl 直连会 TLS reset；`brunhild.challenges.cloudflare.com`
+  只有 AAAA（本机/服务器都连不上）但不影响自动通过。
+- 试过在服务器装 mihomo 用本机 Clash 订阅：当前机场 141 个节点从服务器 **全部连接超时**（机场限制境外 IP），
+  已卸载清理（`/etc/mihomo`、`systemd` 服务均删）。
+- 现方案：**本机反向隧道** `scripts/local-tunnel.ps1`（开机自启 VBS 在 Startup 文件夹），
+  `ssh -R 127.0.0.1:17890:127.0.0.1:7890 -p 27168 root@199.180.116.188`，把本机 Clash 映射给服务器。
+  本机需在线且 Clash 在跑；本机离线时同步失败、线上保持旧数据。
+- `scripts/browser-session.mjs`：零依赖 CDP（自写最小 WebSocket 客户端，Node 16 可用），`xvfb-run` 启动有头 Chrome，
+  打开赛事页等 Turnstile 自动通过（`__brow` 出现），再在页面上下文 `fetch` `/api/*`（含 `x-total-count`）。
+  `sync.mjs` 先探测 `/api` 直连，失败才走浏览器通道；`deploy/self-sync.sh` 默认 `ELOBOARD_PROXY=http://127.0.0.1:17890`。
+- 实测恢复：12-20 → **12-30**，5,526 → **5,599 场**，新增 73 场（43/33/64 分别新增 32/16/25），
+  选手元数据刷新 239 人（ELO 恢复为 API 值），头像无新增。

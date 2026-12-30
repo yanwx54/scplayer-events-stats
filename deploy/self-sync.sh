@@ -74,6 +74,13 @@ rm -rf "$_BACKUP"
 
 # ---- 2. 抓取 + 重建 ----
 echo "[2/4] 抓取并重建数据 ..."
+# 2026-12-22 起 eloboard.com 加了 Cloudflare Turnstile：直连 403，且服务器 IP 被判机房 IP，
+# 需要走浏览器通道（Chrome 过验证 + 页面内 fetch API）。出口经本机 Clash 反向隧道：
+# 本机 127.0.0.1:7890 ← ssh -R 127.0.0.1:17890:127.0.0.1:7890 → 服务器。
+export ELOBOARD_PROXY="${ELOBOARD_PROXY:-http://127.0.0.1:17890}"
+if ! timeout 2 bash -c 'cat < /dev/null > /dev/tcp/127.0.0.1/17890' 2>/dev/null; then
+  echo "  ⚠ 代理 ${ELOBOARD_PROXY} 不可达（本机未开机或隧道未启动），浏览器通道将失败"
+fi
 "$NODE_BIN" --experimental-fetch scripts/sync.mjs 2>&1 | sed 's/^/    /'
 sync_rc=${PIPESTATUS[0]}
 if [ "$sync_rc" -ne 0 ]; then

@@ -19,6 +19,7 @@ import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { ROOT } from './_paths.mjs';
 import { fetchEventViaHtml } from './html-source.mjs';
+import { createBrowserSession } from './browser-session.mjs';
 
 // Node 16 兼容：全局 fetch 是 Node 18+ 才有的。服务器（Ubuntu 18.04 / Node 16.20.2）
 // 必须用 `node --experimental-fetch` 启动，否则这里给出明确提示而不是晦涩的 ReferenceError。
@@ -50,7 +51,20 @@ const today = () => new Date().toISOString().slice(0, 10);
 
 async function exists(p) { try { await stat(p); return true; } catch { return false; } }
 
+let browser = null;
+
+async function closeBrowser() {
+  if (!browser) return;
+  try {
+    await browser.close();
+  } catch {
+    /* ignore */
+  }
+  browser = null;
+}
+
 async function getJson(url, tries = 4) {
+  if (browser) return browser.getJson(url, tries);
   for (let i = 1; i <= tries; i++) {
     try {
       const r = await fetch(url, { headers: { accept: 'application/json' } });
@@ -60,6 +74,28 @@ async function getJson(url, tries = 4) {
       if (i === tries) throw e;
       await sleep(700 * i);
     }
+  }
+}
+
+/**
+ * 探测 /api 是否可直连。2026-12-22 起官方加了 Turnstile 访问验证，
+ * 服务器直连会 403，此时改用浏览器会话（经代理过验证后从页面上下文 fetch）。
+ */
+async function probeNativeApi() {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 15000);
+  try {
+    const r = await fetch(`${BASE}/api/matches?event_id=43&limit=1&offset=0`, {
+      headers: { accept: 'application/json' },
+      signal: ctrl.signal,
+    });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    await r.arrayBuffer();
+    return null;
+  } catch (e) {
+    return e;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -303,6 +339,15 @@ async function main() {
   const t0 = Date.now();
   console.log(`[${new Date().toISOString()}] 开始同步（模式：${FULL ? '全量' : '增量'}）`);
 
+  const probeErr = await probeNativeApi();
+  if (probeErr) {
+    const proxy = process.env.ELOBOARD_PROXY || '';
+    console.log(`  API 直连不可用（${probeErr.message}），启动浏览器通道${proxy ? `（代理 ${proxy}）` : ''}…`);
+    browser = await createBrowserSession({ proxy });
+    const st = await browser.passGate();
+    console.log(`  浏览器已通过访问验证（${st.title || 'EloBoard'}）`);
+  }
+
   const results = [];
   const parserBroken = [];   // 赛程表解析出 0 行的赛事（页面结构疑似又变了）
   for (const e of EVENTS) {
@@ -310,6 +355,9 @@ async function main() {
     try {
       r = await syncEvent(e);
     } catch (err) {
+      if (browser) {
+        throw new Error(`赛事 ${e} 浏览器抓取 API 失败：${err.message}`);
+      }
       console.warn(`  赛事 ${e}: API 抓取失败（${err.message}），改用网页抓取…`);
       r = await syncEventHtml(e);
     }
@@ -371,6 +419,7 @@ async function main() {
   }
   // 解析失效要判失败：否则 self-sync 会一路绿灯把旧数据当成功发布出去，
   // 2026-11 的停更就是这样被藏住的。
+  await closeBrowser();
   if (parserBroken.length) {
     console.error(`✗ 赛事 ${parserBroken.join('/')} 网页解析失效（赛程表 0 行），本次数据未更新`);
     console.error('  请检查 scripts/html-source.mjs 的 parseBoardRows / parseSections 是否适配了新页面结构');
@@ -380,7 +429,8 @@ async function main() {
   console.log('SYNC_OK');
 }
 
-main().catch((e) => {
+main().catch(async (e) => {
   console.error('SYNC_FAILED:', e.message);
+  await closeBrowser();
   process.exit(1);
 });
