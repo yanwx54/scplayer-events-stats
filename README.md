@@ -275,7 +275,7 @@ bash deploy/install-cron.sh --remove        # 卸载
   在 Xvfb 里开有头 Chrome，先打开赛事页让 Turnstile 自动通过，再在页面上下文 `fetch` 官方 JSON API；
 - 浏览器必须走**非机房 IP**：服务器通过本机 Clash 的反向隧道出去
   （服务器 `127.0.0.1:17890` ← `ssh -R 127.0.0.1:17890:127.0.0.1:7890` → 本机 Clash）。
-  本机脚本：`scripts/local-tunnel.ps1`（开机自启项 `scplayer-events-tunnel.vbs`，断线自动重连）。
+  本机脚本：`scripts/local-tunnel.ps1`（登录自启：Startup 文件夹与 `HKCU\...\Run` 的 `scplayer-events-tunnel.vbs`，断线自动重连、单实例）。
 - **本机需在线且 Clash 在运行**；本机离线时同步会失败并保持线上数据不变（`self-sync.sh` 会给出提示）。
 - 服务器需有 `xvfb-run` 与 `/usr/bin/google-chrome`（或通过 `ELOBOARD_CHROME` 指定）；
   `deploy/self-sync.sh` 已默认 `ELOBOARD_PROXY=http://127.0.0.1:17890`。
